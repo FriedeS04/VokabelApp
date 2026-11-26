@@ -5,6 +5,11 @@
 <!-- Sorgt dafür, dass die Seite auf dem Handy in richtiger Größe angezeigt wird -->
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vokabeln</title>
+<!-- KaTeX: stellt LaTeX-Formeln dar. Wird aus dem Internet (jsDelivr) geladen.
+     Ohne Internet erscheinen Formeln einfach als LaTeX-Text. -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script async src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"
+        onload="if (window.onMathLoaded) window.onMathLoaded()"></script>
 
 <style>
 /* =========================================================
@@ -388,6 +393,30 @@ body::before {
 .prompt-box .setting-part { margin-top: 10px; }
 #ai-prompt { min-height: 230px; font-family: ui-monospace, Consolas, monospace; font-size: 0.82rem; }
 
+/* Formeln (KaTeX) */
+.katex-display { margin: 0.4em 0; overflow-x: auto; overflow-y: hidden; padding: 2px 0; } /* lange Formeln: seitlich wischen */
+.math-preview {
+  padding: 8px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  background: #fafbfd;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.math-preview::before { content: 'Vorschau'; display: block; font-size: 0.75rem; color: var(--muted); margin-bottom: 4px; }
+.math-preview .preview-front { font-weight: 600; margin-bottom: 4px; }
+
+/* Rechenweg: Schritte linksbündig untereinander */
+.flashcard .side.steps { text-align: left; font-size: 1.15rem; display: flex; flex-direction: column; gap: 10px; }
+.study-buttons { display: flex; gap: 10px; }
+.study-buttons button { flex: 1; }
+
+/* Umschalter Vokabeln / Mathe beim KI-Prompt */
+.prompt-mode { display: flex; gap: 8px; }
+.prompt-mode button { flex: 1; }
+.prompt-mode button.active { background: var(--accent); color: #fff; }
+.import-row textarea { min-height: 48px; }
+
 /* Fußzeile */
 .footer { text-align: center; color: var(--muted); font-size: 0.8rem; padding: 16px 16px 28px; }
 .footer p { margin: 4px 0; }
@@ -457,7 +486,11 @@ body::before {
         <hr id="study-divider">
         <div id="study-back" class="side back"></div>
       </div>
-      <button id="btn-show-answer" class="btn-primary btn-full">Antwort zeigen</button>
+      <div id="answer-buttons" class="study-buttons">
+        <!-- nur bei Rückseiten mit mehreren Zeilen (Rechenweg) sichtbar -->
+        <button id="btn-next-step" class="btn-secondary hidden">Nächster Schritt</button>
+        <button id="btn-show-answer" class="btn-primary">Antwort zeigen</button>
+      </div>
       <!-- data-q = SM-2-Note des Buttons; <small> zeigt das nächste Intervall -->
       <div id="rating-buttons" class="ratings">
         <button class="rate-again" data-q="0">Nochmal<small></small></button>
@@ -476,12 +509,16 @@ body::before {
   <section id="screen-import" class="hidden">
     <!-- Teil 1: JSON einfügen oder Datei wählen -->
     <div id="import-input" class="import-box">
-      <!-- Fertiger Prompt für eine KI: Fotos rein, passendes JSON raus -->
+      <!-- Fertiger Prompt für eine KI: Fotos/Unterlagen rein, passende Karten raus -->
       <details class="setting help prompt-box">
-        <summary>🤖 Prompt für die KI – Vokabeln aus Fotos auslesen</summary>
+        <summary>🤖 Prompt für die KI – Karten erstellen lassen</summary>
         <div class="setting-part">
-          <p class="info">So geht's: Prompt kopieren → neuen Chat mit einer KI (z. B. Claude) öffnen →
-            Prompt einfügen und Fotos anhängen → die Antwort unten einfügen.</p>
+          <p class="info">So geht's: Art wählen → Prompt kopieren → neuen Chat mit einer KI (z. B. Claude) öffnen →
+            Prompt einfügen und Fotos oder Unterlagen anhängen → die Antwort unten einfügen.</p>
+          <div class="prompt-mode">
+            <button type="button" id="prompt-mode-vocab" class="btn-secondary active">Vokabeln</button>
+            <button type="button" id="prompt-mode-math" class="btn-secondary">Mathe</button>
+          </div>
           <label for="prompt-subject">Fach</label>
           <input id="prompt-subject" type="text" maxlength="100" autocomplete="off" placeholder="z. B. Spanisch">
           <label for="prompt-deck">Deck</label>
@@ -491,10 +528,10 @@ body::before {
         </div>
       </details>
 
-      <label for="import-text">JSON einfügen</label>
+      <label for="import-text">Antwort der KI einfügen (Text oder JSON)</label>
       <textarea id="import-text" spellcheck="false"
-        placeholder='{"subject": "Spanisch", "deck": "Lektion 1", "cards": [{"front": "la casa", "back": "das Haus"}]}'></textarea>
-      <label for="import-file" class="btn-secondary file-button">📄 oder Datei auswählen (.json)</label>
+        placeholder="Fach: Mathe B&#10;Deck: Integration&#10;&#10;Partielle Integration&#10;$\int u v' \,dx = u v - \int u' v \,dx$"></textarea>
+      <label for="import-file" class="btn-secondary file-button">📄 oder Datei auswählen (.json / .txt)</label>
       <input id="import-file" type="file" accept=".json,.txt,application/json,text/plain" class="hidden">
       <p id="import-error" class="error"></p>
       <button id="btn-parse" class="btn-primary btn-full">Einlesen</button>
@@ -626,8 +663,11 @@ body::before {
     <h2 id="card-dialog-title">Neue Karte</h2>
     <label for="card-front">Vorderseite</label>
     <textarea id="card-front"></textarea>
+    <div id="card-front-preview" class="math-preview hidden"></div>
     <label for="card-back">Rückseite</label>
     <textarea id="card-back"></textarea>
+    <div id="card-back-preview" class="math-preview hidden"></div>
+    <p class="info">Formeln mit $…$, abgesetzt mit $$…$$. Bei Rechenwegen jeden Schritt in eine eigene Zeile.</p>
     <p id="card-error" class="error"></p>
     <div class="dialog-buttons">
       <button type="button" class="btn-secondary" data-close>Abbrechen</button>
@@ -1006,6 +1046,59 @@ function el(tag, className, text) {
   return element;
 }
 
+// --- Formeln ---
+// $…$ = Formel im Text, $$…$$ = abgesetzte Formel, \$ = echtes Dollarzeichen.
+// Der Text dazwischen wird weiterhin sicher als reiner Text eingesetzt.
+const MATH_PATTERN = /(?<!\\)\$\$([\s\S]+?)\$\$|(?<!\\)\$((?:\\.|[^$\\\n])+?)\$/g;
+
+function renderMath(element, text) {
+  element.textContent = '';
+  const pattern = new RegExp(MATH_PATTERN.source, 'g');
+  let last = 0;
+  let match;
+  while ((match = pattern.exec(text))) {
+    if (match.index > last) element.appendChild(document.createTextNode(text.slice(last, match.index).replace(/\\\$/g, '$')));
+    const display = match[1] !== undefined;
+    const box = document.createElement(display ? 'div' : 'span');
+    if (window.katex) {
+      // throwOnError: false → fehlerhaftes LaTeX wird rot angezeigt statt die App zu stoppen
+      katex.render(display ? match[1] : match[2], box, { displayMode: display, throwOnError: false });
+    } else {
+      box.textContent = match[0]; // KaTeX nicht geladen (offline) → LaTeX als Text
+    }
+    element.appendChild(box);
+    last = pattern.lastIndex;
+  }
+  if (last < text.length) element.appendChild(document.createTextNode(text.slice(last).replace(/\\\$/g, '$')));
+}
+
+// Rückseite in Schritte zerlegen: jede Zeile ein Schritt.
+// Eine abgesetzte Formel $$…$$ über mehrere Zeilen bleibt dabei zusammen.
+function splitSteps(text) {
+  const steps = [];
+  let buffer = '';
+  let open = false;
+  for (const line of text.split('\n')) {
+    buffer = buffer ? buffer + '\n' + line : line;
+    if (((line.match(/\$\$/g) || []).length) % 2 === 1) open = !open;
+    if (!open) {
+      if (buffer.trim()) steps.push(buffer);
+      buffer = '';
+    }
+  }
+  if (buffer.trim()) steps.push(buffer);
+  return steps;
+}
+
+// Wird aufgerufen, sobald KaTeX aus dem Internet geladen ist: Sichtbares neu zeichnen
+window.onMathLoaded = function () {
+  const screen = currentScreen();
+  if (screen === 'home' || screen === 'subject' || screen === 'deck') refresh();
+  if (screen === 'study' && studyQueue.length > 0) renderStudyCard();
+  if ($('card-dialog').open) updateCardPreview();
+  if (screen === 'import') importEls.forEach((parts, i) => updateRowPreview(i));
+};
+
 // "1 Karte", aber "2 Karten" – und dasselbe für Decks
 function cardWord(n) {
   return n === 1 ? '1 Karte' : n + ' Karten';
@@ -1170,8 +1263,12 @@ function renderDeck() {
   for (const card of shown) {
     const li = el('li', 'card-item');
     const texts = el('div', 'texts');
-    texts.appendChild(el('div', 'front', card.front));
-    texts.appendChild(el('div', 'back', card.back));
+    const front = el('div', 'front');
+    renderMath(front, card.front);
+    texts.appendChild(front);
+    const back = el('div', 'back');
+    renderMath(back, card.back);
+    texts.appendChild(back);
     let status;
     if (card.due === null) status = 'neu';
     else if (card.learning) status = 'Lernphase – wieder ab ' + clockTime(card.dueAt);
@@ -1506,8 +1603,20 @@ function openCardDialog(cardId) {
   $('card-front').value = card ? card.front : '';
   $('card-back').value = card ? card.back : '';
   $('card-error').textContent = '';
+  updateCardPreview();
   $('card-dialog').showModal();
   $('card-front').focus();
+}
+
+// Live-Vorschau unter den Eingabefeldern – nur, wenn eine Formel ($) vorkommt
+function updateCardPreview() {
+  for (const side of ['front', 'back']) {
+    const text = $('card-' + side).value;
+    const box = $('card-' + side + '-preview');
+    const show = text.includes('$');
+    box.classList.toggle('hidden', !show);
+    if (show) renderMath(box, text);
+  }
 }
 
 $('card-form').addEventListener('submit', event => {
@@ -1613,9 +1722,17 @@ function pickNextIndex() {
   return best;
 }
 
+let currentSteps = [];  // Rückseite der aktuellen Karte, in Schritte zerlegt
+let stepsShown = 0;     // wie viele Schritte schon aufgedeckt sind
+
+function currentCard() {
+  return data.cards.find(c => c.id === studyQueue[0]);
+}
+
 // Nächste Karte aus der Warteschlange zeigen (nur Vorderseite)
 function showNextCard() {
   answerShown = false;
+  stepsShown = 0;
   document.activeElement.blur(); // Fokus von Buttons nehmen (wichtig für die Tastatur)
 
   if (studyQueue.length === 0) {
@@ -1632,36 +1749,68 @@ function showNextCard() {
   const [nextId] = studyQueue.splice(index, 1);
   studyQueue.unshift(nextId);
 
-  const card = data.cards.find(c => c.id === studyQueue[0]);
+  const card = currentCard();
+  currentSteps = splitSteps(card.back);
   $('study-area').classList.remove('hidden');
   $('study-done').classList.add('hidden');
   // Beim Lernen eines ganzen Fachs zusätzlich anzeigen, aus welchem Deck die Karte stammt
   $('study-progress').textContent = 'Noch ' + cardWord(studyQueue.length) +
     (studyMode === 'subject' ? ' · ' + findDeck(card.deckId).name : '');
-  $('study-front').textContent = card.front;
-  $('study-back').textContent = card.back;
-  $('study-back').classList.add('hidden');
-  $('study-divider').classList.add('hidden');
-  $('btn-show-answer').classList.remove('hidden');
-  $('rating-buttons').classList.add('hidden');
+  renderStudyCard();
 }
 
-// Rückseite und Bewertungs-Buttons zeigen
+// Die aktuelle Karte zeichnen – je nachdem, wie viel schon aufgedeckt ist
+function renderStudyCard() {
+  const card = currentCard();
+  const multi = currentSteps.length > 1; // Rechenweg mit mehreren Schritten?
+  const back = $('study-back');
+
+  renderMath($('study-front'), card.front);
+
+  back.textContent = '';
+  back.classList.toggle('steps', multi);
+  const visible = answerShown ? currentSteps.length : stepsShown;
+  if (multi) {
+    for (const step of currentSteps.slice(0, visible)) {
+      const line = el('div', 'step');
+      renderMath(line, step);
+      back.appendChild(line);
+    }
+  } else if (answerShown) {
+    renderMath(back, card.back);
+  }
+  back.classList.toggle('hidden', visible === 0);
+  $('study-divider').classList.toggle('hidden', visible === 0);
+
+  // Buttons: vor der Bewertung "Nächster Schritt" / "Antwort zeigen", danach die vier Bewertungen
+  $('answer-buttons').classList.toggle('hidden', answerShown);
+  $('btn-next-step').classList.toggle('hidden', !multi);
+  $('btn-next-step').textContent = 'Nächster Schritt (' + stepsShown + '/' + currentSteps.length + ')';
+  $('rating-buttons').classList.toggle('hidden', !answerShown);
+
+  if (answerShown) {
+    // Unter jeden Button schreiben, wann die Karte dann wiederkommt
+    document.querySelectorAll('#rating-buttons button').forEach(button => {
+      button.querySelector('small').textContent = intervalText(card, Number(button.dataset.q));
+    });
+  }
+}
+
+// Ganze Rückseite zeigen
 function showAnswer() {
   if (answerShown || studyQueue.length === 0) return;
   answerShown = true;
   document.activeElement.blur();
+  renderStudyCard();
+}
 
-  const card = data.cards.find(c => c.id === studyQueue[0]);
-  $('study-back').classList.remove('hidden');
-  $('study-divider').classList.remove('hidden');
-  $('btn-show-answer').classList.add('hidden');
-  $('rating-buttons').classList.remove('hidden');
-
-  // Unter jeden Button schreiben, wann die Karte dann wiederkommt
-  document.querySelectorAll('#rating-buttons button').forEach(button => {
-    button.querySelector('small').textContent = intervalText(card, Number(button.dataset.q));
-  });
+// Beim Rechenweg einen Schritt mehr aufdecken – nach dem letzten kommt die Bewertung
+function nextStep() {
+  if (answerShown || studyQueue.length === 0) return;
+  stepsShown++;
+  if (stepsShown >= currentSteps.length) answerShown = true;
+  document.activeElement.blur();
+  renderStudyCard();
 }
 
 // Eine Bewertung abgeben
@@ -1674,7 +1823,7 @@ function rate(q) {
   showNextCard();
 }
 
-// Tastatur am PC: Leertaste = Antwort zeigen, 1–4 = Nochmal/Schwer/Gut/Einfach
+// Tastatur am PC: Leertaste = Antwort zeigen, Enter = nächster Schritt, 1–4 = Nochmal/Schwer/Gut/Einfach
 document.addEventListener('keydown', event => {
   if (currentScreen() !== 'study') return;
   if (document.querySelector('dialog[open]')) return;
@@ -1682,6 +1831,11 @@ document.addEventListener('keydown', event => {
   if (event.key === ' ') {
     event.preventDefault(); // sonst scrollt die Seite
     showAnswer();
+  }
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    if (currentSteps.length > 1) nextStep();
+    else showAnswer();
   }
   const keyToQ = { '1': 0, '2': 3, '3': 4, '4': 5 };
   if (event.key in keyToQ) rate(keyToQ[event.key]);
@@ -1698,9 +1852,54 @@ function toText(value) {
 }
 
 // Der Prompt für die KI – Fach und Deck werden aus den beiden Feldern eingesetzt
+let promptMode = 'vocab'; // 'vocab' oder 'math'
+
+function setPromptMode(mode) {
+  promptMode = mode;
+  $('prompt-mode-vocab').classList.toggle('active', mode === 'vocab');
+  $('prompt-mode-math').classList.toggle('active', mode === 'math');
+  $('prompt-deck').placeholder = mode === 'math' ? 'z. B. Integration' : 'z. B. Lección 1';
+  updatePrompt();
+}
+
+// Mathe-Prompt: Blockformat mit LaTeX statt JSON
+function buildMathPrompt(subject, deck) {
+  return [
+    'Ich lerne für eine Mathe-Klausur mit einer eigenen Karteikarten-App (ähnlich wie Anki). ' +
+    'Erstelle Karteikarten aus den Fotos, Unterlagen oder zu dem Thema, das ich dir gebe. ' +
+    'Gib sie ausschließlich in diesem Textformat aus, in einem Codeblock, ohne Text davor oder danach:',
+    '',
+    'Fach: ' + subject,
+    'Deck: ' + deck,
+    '',
+    'Partielle Integration',
+    '$\\int u \\cdot v\' \\,dx = u \\cdot v - \\int u\' \\cdot v \\,dx$',
+    '',
+    '$\\cos(\\pi)$',
+    '$-1$',
+    '',
+    'Berechne $\\int x e^x \\,dx$',
+    '1. $u = x,\\ v\' = e^x \\Rightarrow u\' = 1,\\ v = e^x$',
+    '2. $= x e^x - \\int e^x \\,dx$',
+    '3. $= (x - 1)e^x + C$',
+    '',
+    'Regeln:',
+    '- Eine Leerzeile trennt zwei Karten; innerhalb einer Karte keine Leerzeilen',
+    '- Erste Zeile = Vorderseite, alle weiteren Zeilen = Rückseite',
+    '- Formeln in LaTeX: $…$ im Text, $$…$$ für eine abgesetzte Formel; Backslashes normal schreiben (\\int, \\frac), nicht verdoppeln',
+    '- Kartenarten: Formel (Name vorne, Formel hinten), Wert (Ausdruck vorne, Wert hinten), ' +
+      'Rechenweg (Aufgabe vorne, Lösung hinten in nummerierten Schritten, jeder Schritt in einer eigenen Zeile)',
+    '- Eine Information pro Karte, kurz und klausurtypisch',
+    '- Unleserliche Stellen aus Fotos nicht raten, sondern ??? schreiben',
+    '- Die Zeilen „Fach:“ und „Deck:“ genau so oben stehen lassen',
+    '- Wenn du Dateien erstellen kannst, biete das Ergebnis zusätzlich als .txt-Datei an'
+  ].join('\n');
+}
+
 function buildPrompt() {
   const subject = $('prompt-subject').value.trim() || 'FACH';
   const deck = $('prompt-deck').value.trim() || 'DECKNAME';
+  if (promptMode === 'math') return buildMathPrompt(subject, deck);
   return [
     'Ich lerne Vokabeln mit einer eigenen Karteikarten-App (ähnlich wie Anki). ' +
     'Ich schicke dir Fotos aus meinem Lehrbuch oder Vokabelheft. Lies alle Vokabeln aus ' +
@@ -1743,7 +1942,8 @@ function openImport() {
   // Fach im Prompt vorausfüllen, wenn der Import aus einem Fach heraus geöffnet wurde
   $('prompt-subject').value = currentSubjectId ? findSubject(currentSubjectId).name : '';
   $('prompt-deck').value = '';
-  updatePrompt();
+  // Heißt das Fach "Mathe…", gleich den Mathe-Prompt vorschlagen
+  setPromptMode(/mathe/i.test($('prompt-subject').value) ? 'math' : 'vocab');
   $('import-text').value = '';
   $('import-file').value = '';
   $('import-error').textContent = '';
@@ -1756,7 +1956,12 @@ function openImport() {
 // Bei Problemen wird mit "throw" eine verständliche Fehlermeldung ausgelöst.
 function parseImportText(text) {
   text = text.trim();
-  if (!text) throw new Error('Bitte füge JSON ein oder wähle eine Datei aus.');
+  if (!text) throw new Error('Bitte füge Text oder JSON ein oder wähle eine Datei aus.');
+
+  // JSON oder Blockformat? JSON beginnt mit { (ggf. nach ```json) oder enthält "cards".
+  // Achtung: LaTeX enthält auch { } – darum reicht "irgendwo eine Klammer" nicht als Erkennung.
+  const looksLikeJson = /^(```[a-z]*\s*)?\{/i.test(text) || text.includes('"cards"');
+  if (!looksLikeJson) return parseBlockText(text);
 
   // Großzügig sein: nur den Teil von der ersten { bis zur letzten } nehmen.
   // So stören z. B. ```json-Markierungen oder ein Satz davor nicht.
@@ -1799,6 +2004,65 @@ function parseImportText(text) {
     return { front: toText(item.front), back: toText(item.back), include: true };
   });
   return { subject: toText(parsed.subject), deck: toText(parsed.deck), rows: rows };
+}
+
+// Blockformat (vor allem für Mathe):
+//   Fach: Mathe B
+//   Deck: Integration
+//   (Leerzeile)
+//   Vorderseite
+//   Rückseite – auch mehrere Zeilen (= Schritte)
+//   (Leerzeile = nächste Karte)
+// LaTeX steht hier ganz normal drin – anders als in JSON muss nichts verdoppelt werden.
+function parseBlockText(text) {
+  let lines = text.split(/\r?\n/);
+  // Steht die Antwort der KI in einem Codeblock (```), nur dessen Inhalt nehmen –
+  // so stören Sätze wie "Hier sind deine Karten:" davor oder danach nicht.
+  const fences = lines.map((line, i) => /^\s*```/.test(line) ? i : -1).filter(i => i >= 0);
+  if (fences.length >= 2) lines = lines.slice(fences[0] + 1, fences[1]);
+  else lines = lines.filter(line => !/^\s*```/.test(line));
+  let subject = '';
+  let deck = '';
+  const rows = [];
+  let block = [];
+
+  function finishBlock() {
+    if (block.length > 0) {
+      rows.push({
+        front: block[0].trim(),
+        back: block.slice(1).map(line => line.trim()).join('\n'),
+        include: true
+      });
+      block = [];
+    }
+  }
+
+  for (const line of lines) {
+    // Zeilen "Fach: …" und "Deck: …" beenden eine evtl. offene Karte
+    const header = /^\s*(Fach|Deck)\s*:\s*(.*)$/i.exec(line);
+    if (header) {
+      finishBlock();
+      const value = header[2].trim();
+      if (header[1].toLowerCase() === 'fach') {
+        subject = value;
+      } else {
+        if (deck && normalize(deck) !== normalize(value)) {
+          throw new Error('Der Text enthält mehrere Decks („' + deck + '“ und „' + value + '“). Bitte pro Import nur ein Deck.');
+        }
+        deck = value;
+      }
+      continue;
+    }
+    if (line.trim() === '') finishBlock(); // Leerzeile = Karte zu Ende
+    else block.push(line);
+  }
+  finishBlock();
+
+  if (rows.length === 0) {
+    throw new Error('Keine Karten gefunden. Format: erste Zeile = Vorderseite, darunter die Rückseite; ' +
+                    'eine Leerzeile trennt zwei Karten.');
+  }
+  return { subject: subject, deck: deck, rows: rows };
 }
 
 // "Einlesen" geklickt
@@ -1919,31 +2183,55 @@ function renderImportList() {
     head.appendChild(deleteButton);
     li.appendChild(head);
 
-    // Zwei Eingabefelder – Änderungen landen sofort in importRows
+    // Zwei Eingabefelder – Änderungen landen sofort in importRows.
+    // Die Rückseite ist mehrzeilig (für Rechenwege).
     for (const side of ['front', 'back']) {
-      const input = el('input');
-      input.type = 'text';
+      const input = el(side === 'front' ? 'input' : 'textarea');
+      if (side === 'front') input.type = 'text';
+      else input.rows = Math.max(1, row.back.split('\n').length);
       input.value = row[side];
       input.placeholder = side === 'front' ? 'Vorderseite' : 'Rückseite';
       input.setAttribute('aria-label', input.placeholder);
       input.addEventListener('input', () => {
         row[side] = input.value;
         updateImportStatus();
+        updateRowPreview(i);
       });
       li.appendChild(input);
     }
+
+    const preview = el('div', 'math-preview hidden');
+    li.appendChild(preview);
 
     const note = el('p', 'import-note');
     li.appendChild(note);
 
     list.appendChild(li);
-    importEls.push({ li: li, note: note });
+    importEls.push({ li: li, note: note, preview: preview });
+    updateRowPreview(i);
   });
 
   if (importRows.length === 0) {
     list.appendChild(el('li', 'empty', 'Keine Einträge mehr übrig.'));
   }
   updateImportStatus();
+}
+
+// Formel-Vorschau einer Import-Zeile (nur wenn eine Formel vorkommt)
+function updateRowPreview(i) {
+  const row = importRows[i];
+  const box = importEls[i] && importEls[i].preview;
+  if (!row || !box) return;
+  const show = (row.front + row.back).includes('$');
+  box.classList.toggle('hidden', !show);
+  if (!show) return;
+  box.textContent = '';
+  const front = el('div', 'preview-front');
+  renderMath(front, row.front);
+  const back = el('div');
+  renderMath(back, row.back);
+  box.appendChild(front);
+  box.appendChild(back);
 }
 
 // Markierungen, Zähler und Hinweise aktualisieren, ohne die Liste neu aufzubauen
@@ -2496,6 +2784,11 @@ $('btn-deck-menu').addEventListener('click', () => openDeckMenu(currentDeckId));
 $('card-search').addEventListener('input', renderDeck);
 
 $('btn-show-answer').addEventListener('click', showAnswer);
+$('btn-next-step').addEventListener('click', nextStep);
+$('card-front').addEventListener('input', updateCardPreview);
+$('card-back').addEventListener('input', updateCardPreview);
+$('prompt-mode-vocab').addEventListener('click', () => setPromptMode('vocab'));
+$('prompt-mode-math').addEventListener('click', () => setPromptMode('math'));
 document.querySelectorAll('#rating-buttons button').forEach(button => {
   button.addEventListener('click', () => rate(Number(button.dataset.q)));
 });
