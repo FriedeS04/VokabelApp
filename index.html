@@ -417,6 +417,36 @@ body::before {
 .prompt-mode button.active { background: var(--accent); color: #fff; }
 .import-row textarea { min-height: 48px; }
 
+/* Bilder */
+.card-image {
+  display: block;
+  max-width: 100%;
+  max-height: 260px;
+  margin: 0 auto 10px;
+  border-radius: 10px;
+  object-fit: contain;
+  cursor: zoom-in;
+}
+.card-item .thumb { width: 52px; height: 52px; object-fit: cover; border-radius: 8px; flex-shrink: 0; margin-right: 8px; }
+.image-field { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.image-field img { width: 64px; height: 64px; object-fit: cover; border-radius: 8px; }
+.image-field button { min-height: 40px; padding: 8px 12px; }
+#image-dialog { width: auto; max-width: calc(100% - 16px); background: transparent; }
+#image-dialog img { display: block; max-width: 100%; max-height: 85vh; border-radius: 10px; }
+.photo-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.photo-row img { width: 72px; height: 72px; object-fit: cover; border-radius: 8px; flex-shrink: 0; }
+.photo-row input { flex: 1; min-width: 0; }
+.photo-row.bad { border-color: var(--danger); background: #fdf1ee; }
+.import-row-head img { width: 40px; height: 40px; object-fit: cover; border-radius: 6px; }
+
 /* Fußzeile */
 .footer { text-align: center; color: var(--muted); font-size: 0.8rem; padding: 16px 16px 28px; }
 .footer p { margin: 4px 0; }
@@ -558,6 +588,17 @@ body::before {
     </div>
   </section>
 
+  <!-- Bildschirm: Karten aus Fotos -->
+  <section id="screen-photos" class="hidden">
+    <p class="info">Aus jedem Foto wird eine Karte: das Bild vorne, dein Text hinten (z. B. der Name des Baums).</p>
+    <ul id="photo-list" class="list"></ul>
+    <p id="photo-error" class="error"></p>
+    <div class="sticky-actions">
+      <button id="btn-photos-cancel" class="btn-secondary">Abbrechen</button>
+      <button id="btn-photos-save" class="btn-primary">Übernehmen</button>
+    </div>
+  </section>
+
   <!-- Bildschirm 6: Einstellungen -->
   <section id="screen-settings" class="hidden">
     <div class="setting">
@@ -603,6 +644,7 @@ body::before {
       <p class="info">Speichert alle Fächer, Decks, Karten und deinen Lernfortschritt in einer Datei.
         Damit sicherst du deine Daten – oder überträgst sie auf ein anderes Gerät.</p>
       <p id="backup-info" class="info"></p>
+      <p id="storage-info" class="info"></p>
       <button id="btn-export" class="btn-primary">💾 Backup herunterladen</button>
       <label for="backup-file" class="btn-secondary file-button">📂 Backup wiederherstellen</label>
       <input id="backup-file" type="file" accept=".json,application/json" class="hidden">
@@ -654,6 +696,12 @@ body::before {
   </form>
 </dialog>
 
+<!-- Bild in groß (antippen schließt) -->
+<dialog id="image-dialog"><img id="image-dialog-img" alt=""></dialog>
+
+<!-- Mehrere Fotos auf einmal auswählen (für "Karten aus Fotos") -->
+<input type="file" id="photos-file" accept="image/*" multiple class="hidden">
+
 <!-- Kurze Erfolgsmeldung -->
 <div id="toast" class="hidden" role="status"></div>
 
@@ -664,9 +712,21 @@ body::before {
     <label for="card-front">Vorderseite</label>
     <textarea id="card-front"></textarea>
     <div id="card-front-preview" class="math-preview hidden"></div>
+    <div class="image-field">
+      <img id="card-front-img" class="hidden" alt="Bild Vorderseite">
+      <button type="button" id="btn-front-image" class="btn-secondary">📷 Bild</button>
+      <button type="button" id="btn-front-image-remove" class="btn-secondary hidden">✕ entfernen</button>
+      <input type="file" id="card-front-file" accept="image/*" class="hidden">
+    </div>
     <label for="card-back">Rückseite</label>
     <textarea id="card-back"></textarea>
     <div id="card-back-preview" class="math-preview hidden"></div>
+    <div class="image-field">
+      <img id="card-back-img" class="hidden" alt="Bild Rückseite">
+      <button type="button" id="btn-back-image" class="btn-secondary">📷 Bild</button>
+      <button type="button" id="btn-back-image-remove" class="btn-secondary hidden">✕ entfernen</button>
+      <input type="file" id="card-back-file" accept="image/*" class="hidden">
+    </div>
     <p class="info">Formeln mit $…$, abgesetzt mit $$…$$. Bei Rechenwegen jeden Schritt in eine eigene Zeile.</p>
     <p id="card-error" class="error"></p>
     <div class="dialog-buttons">
@@ -788,6 +848,75 @@ function saveData() {
   data.updatedAt = new Date().toISOString();
   writeLocal();
   schedulePush();
+}
+
+// --- Bilder ---
+// Bilder stecken als Text ("data:image/jpeg;base64,…") direkt in der Karte:
+// card.frontImage und card.backImage. Damit sie in den Speicher passen,
+// verkleinert die App jedes Bild beim Einfügen auf höchstens 500 px (ca. 30–50 KB).
+
+const IMAGE_MAX_SIZE = 500;     // längste Seite in Pixeln
+const IMAGE_QUALITY = 0.7;      // JPEG-Qualität (0–1)
+const STORAGE_LIMIT = 4500000;  // ab hier keine neuen Bilder mehr (Browser erlaubt ca. 5 MB)
+
+// Beim Umwandeln in Text die Bilder weglassen (für Sicherheitskopien und den Sync)
+function dropImages(key, value) {
+  return key === 'frontImage' || key === 'backImage' ? undefined : value;
+}
+
+// Wie viel Platz die Daten gerade belegen (Zeichen ≈ Bytes)
+function storageUsed() {
+  return JSON.stringify(data).length;
+}
+
+// Bild verkleinern: in ein unsichtbares <canvas> zeichnen und als JPEG wieder auslesen
+function compressImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, IMAGE_MAX_SIZE / Math.max(img.width, img.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#fff'; // durchsichtige Bereiche (PNG) weiß statt schwarz
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      resolve(canvas.toDataURL('image/jpeg', IMAGE_QUALITY));
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Das Bild konnte nicht gelesen werden. Versuch es bitte als JPG oder PNG.'));
+    };
+    img.src = url;
+  });
+}
+
+// Ist das ein Bild, das wir speichern können?
+function validImage(value) {
+  return typeof value === 'string' && value.startsWith('data:image/') ? value : null;
+}
+
+// Bilder an eine Karte hängen bzw. entfernen (leere Felder gar nicht erst speichern)
+function setCardImages(card, frontImage, backImage) {
+  if (frontImage) card.frontImage = frontImage; else delete card.frontImage;
+  if (backImage) card.backImage = backImage; else delete card.backImage;
+}
+
+// Sicherheitskopie ablegen – passt sie mit Bildern nicht mehr in den Speicher, dann ohne
+function safeCopy(key) {
+  localStorage.removeItem(key);
+  try {
+    localStorage.setItem(key, JSON.stringify(data));
+  } catch (e) {
+    try {
+      localStorage.setItem(key, JSON.stringify(data, dropImages));
+    } catch (e2) {
+      // dann eben keine Kopie
+    }
+  }
 }
 
 // Der aktuelle Zustand der App – wird beim Start einmal geladen
@@ -1099,6 +1228,28 @@ window.onMathLoaded = function () {
   if (screen === 'import') importEls.forEach((parts, i) => updateRowPreview(i));
 };
 
+// Eine Kartenseite zeichnen: erst das Bild (falls vorhanden), darunter der Text
+function renderSide(element, text, image) {
+  element.textContent = '';
+  if (image) {
+    const img = el('img', 'card-image');
+    img.src = image;
+    img.alt = '';
+    img.addEventListener('click', () => openImage(image)); // antippen = groß anzeigen
+    element.appendChild(img);
+  }
+  if (text) {
+    const box = el('div');
+    renderMath(box, text);
+    element.appendChild(box);
+  }
+}
+
+function openImage(src) {
+  $('image-dialog-img').src = src;
+  $('image-dialog').showModal();
+}
+
 // "1 Karte", aber "2 Karten" – und dasselbe für Decks
 function cardWord(n) {
   return n === 1 ? '1 Karte' : n + ' Karten';
@@ -1111,7 +1262,7 @@ function deckWord(n) {
 let currentSubjectId = null;
 let currentDeckId = null;
 
-const SCREENS = ['home', 'subject', 'deck', 'study', 'import', 'settings'];
+const SCREENS = ['home', 'subject', 'deck', 'study', 'import', 'photos', 'settings'];
 
 // Einen Bildschirm zeigen, alle anderen ausblenden
 function showScreen(name) {
@@ -1262,6 +1413,12 @@ function renderDeck() {
 
   for (const card of shown) {
     const li = el('li', 'card-item');
+    if (card.frontImage || card.backImage) {
+      const thumb = el('img', 'thumb'); // kleines Vorschaubild
+      thumb.src = card.frontImage || card.backImage;
+      thumb.alt = '';
+      li.appendChild(thumb);
+    }
     const texts = el('div', 'texts');
     const front = el('div', 'front');
     renderMath(front, card.front);
@@ -1317,6 +1474,7 @@ function openDeck(deckId) {
 function goBack() {
   const screen = currentScreen();
   if (screen === 'deck') openSubject(currentSubjectId);
+  else if (screen === 'photos') openDeck(currentDeckId);
   else if (screen === 'study') returnFromStudy();
   else if ((screen === 'import' || screen === 'settings') && currentSubjectId) openSubject(currentSubjectId);
   else showHome();
@@ -1482,6 +1640,7 @@ function openDeckMenu(deckId) {
   if (navigator.canShare) {
     actions.push({ label: '📤 Deck teilen', run: () => shareDeck(deck.id) });
   }
+  actions.push({ label: '📷 Karten aus Fotos erstellen', run: () => pickPhotos(deck.id) });
   actions.push({ label: '💾 Deck exportieren (Datei)', run: () => exportDeck(deck.id) });
   actions.push({ label: '↺ Fortschritt zurücksetzen', run: () => resetDeckProgress(deck.id) });
   actions.push({ label: '🗑️ Deck löschen', danger: true, run: () => deleteDeck(deck.id) });
@@ -1520,7 +1679,12 @@ function deckExport(deckId) {
   const content = {
     subject: subject ? subject.name : '',
     deck: deck.name,
-    cards: cardsOfDeck(deckId).map(card => ({ front: card.front, back: card.back }))
+    cards: cardsOfDeck(deckId).map(card => {
+      const item = { front: card.front, back: card.back };
+      if (card.frontImage) item.frontImage = card.frontImage; // Bilder kommen mit
+      if (card.backImage) item.backImage = card.backImage;
+      return item;
+    })
   };
   // Zeichen, die in Dateinamen verboten sind, durch "-" ersetzen
   const baseName = (subject ? subject.name + ' - ' : '') + deck.name;
@@ -1554,6 +1718,106 @@ async function shareDeck(deckId) {
   } catch (e) {
     if (e.name !== 'AbortError') exportDeck(deckId); // abgebrochen → nichts tun, sonst herunterladen
   }
+}
+
+// --- Karten aus Fotos ---
+// Mehrere Fotos auswählen → je Foto eine Karte (Bild vorne, Text hinten)
+
+let photoRows = [];     // { image, back }
+let photoDeckId = null;
+
+function pickPhotos(deckId) {
+  photoDeckId = deckId;
+  $('photos-file').click(); // öffnet die Foto-Auswahl (auf dem Handy: Galerie/Kamera)
+}
+
+$('photos-file').addEventListener('change', async () => {
+  const files = Array.from($('photos-file').files);
+  $('photos-file').value = '';
+  if (files.length === 0) return;
+  showToast('Bilder werden verkleinert …');
+  photoRows = [];
+  for (const file of files) {
+    try {
+      photoRows.push({ image: await compressImage(file), back: '' });
+    } catch (e) {
+      // Bild, das nicht lesbar ist, überspringen
+    }
+  }
+  if (photoRows.length === 0) {
+    showToast('Keins der Bilder konnte gelesen werden.');
+    return;
+  }
+  currentDeckId = photoDeckId;
+  currentSubjectId = findDeck(photoDeckId).subjectId;
+  $('title').textContent = 'Karten aus Fotos';
+  $('photo-error').textContent = '';
+  showScreen('photos');
+  renderPhotoList();
+});
+
+function renderPhotoList() {
+  const list = $('photo-list');
+  list.innerHTML = '';
+  photoRows.forEach((row, i) => {
+    const li = el('li', 'photo-row');
+    const img = el('img');
+    img.src = row.image;
+    img.alt = '';
+    img.addEventListener('click', () => openImage(row.image));
+    li.appendChild(img);
+
+    const input = el('input');
+    input.type = 'text';
+    input.value = row.back;
+    input.placeholder = 'Rückseite, z. B. Name';
+    input.setAttribute('aria-label', 'Rückseite für Foto ' + (i + 1));
+    input.addEventListener('input', () => {
+      row.back = input.value;
+      li.classList.remove('bad');
+    });
+    li.appendChild(input);
+
+    const deleteButton = el('button', 'icon-btn', '🗑️');
+    deleteButton.setAttribute('aria-label', 'Foto entfernen');
+    deleteButton.addEventListener('click', () => {
+      photoRows.splice(i, 1);
+      renderPhotoList();
+    });
+    li.appendChild(deleteButton);
+    list.appendChild(li);
+  });
+  if (photoRows.length === 0) list.appendChild(el('li', 'empty', 'Keine Fotos mehr übrig.'));
+  $('btn-photos-save').textContent = 'Übernehmen (' + photoRows.length + ')';
+  $('btn-photos-save').disabled = photoRows.length === 0;
+}
+
+function savePhotos() {
+  // Jedes Foto braucht eine Rückseite
+  const missing = photoRows.findIndex(row => !row.back.trim());
+  if (missing !== -1) {
+    $('photo-error').textContent = 'Bitte bei jedem Foto die Rückseite ausfüllen (oder das Foto entfernen).';
+    const rows = document.querySelectorAll('#photo-list .photo-row');
+    photoRows.forEach((row, i) => rows[i].classList.toggle('bad', !row.back.trim()));
+    rows[missing].scrollIntoView({ block: 'center' });
+    return;
+  }
+  const extra = photoRows.reduce((sum, row) => sum + row.image.length, 0);
+  if (storageUsed() + extra > STORAGE_LIMIT) {
+    $('photo-error').textContent = 'So viele Bilder passen nicht mehr in den Speicher. ' +
+      'Nimm weniger Fotos oder lösch alte Bild-Karten.';
+    return;
+  }
+  for (const row of photoRows) {
+    const card = createCard(photoDeckId, '', row.back.trim());
+    setCardImages(card, row.image, null);
+    data.cards.push(card);
+  }
+  saveData();
+  const count = photoRows.length;
+  photoRows = [];
+  openDeck(photoDeckId);
+  showToast(cardWord(count) + ' erstellt');
 }
 
 // Deck verschieben: Auswahlliste mit allen Fächern füllen
@@ -1603,9 +1867,46 @@ function openCardDialog(cardId) {
   $('card-front').value = card ? card.front : '';
   $('card-back').value = card ? card.back : '';
   $('card-error').textContent = '';
+  editorImages = { front: card ? card.frontImage || null : null, back: card ? card.backImage || null : null };
+  updateImageFields();
   updateCardPreview();
   $('card-dialog').showModal();
   $('card-front').focus();
+}
+
+// Bilder im Editor, bis gespeichert wird
+let editorImages = { front: null, back: null };
+
+function updateImageFields() {
+  for (const side of ['front', 'back']) {
+    const image = editorImages[side];
+    $('card-' + side + '-img').classList.toggle('hidden', !image);
+    if (image) $('card-' + side + '-img').src = image;
+    $('btn-' + side + '-image').textContent = image ? '📷 Ändern' : '📷 Bild';
+    $('btn-' + side + '-image-remove').classList.toggle('hidden', !image);
+  }
+}
+
+for (const side of ['front', 'back']) {
+  $('btn-' + side + '-image').addEventListener('click', () => $('card-' + side + '-file').click());
+  $('btn-' + side + '-image-remove').addEventListener('click', () => {
+    editorImages[side] = null;
+    updateImageFields();
+  });
+  $('card-' + side + '-file').addEventListener('change', async () => {
+    const input = $('card-' + side + '-file');
+    const file = input.files[0];
+    input.value = ''; // damit dasselbe Bild nochmal gewählt werden kann
+    if (!file) return;
+    $('card-error').textContent = 'Bild wird verkleinert …';
+    try {
+      editorImages[side] = await compressImage(file);
+      $('card-error').textContent = '';
+      updateImageFields();
+    } catch (e) {
+      $('card-error').textContent = e.message;
+    }
+  });
 }
 
 // Live-Vorschau unter den Eingabefeldern – nur, wenn eine Formel ($) vorkommt
@@ -1624,19 +1925,33 @@ $('card-form').addEventListener('submit', event => {
   const front = $('card-front').value.trim();
   const back = $('card-back').value.trim();
 
-  if (!front || !back) {
-    $('card-error').textContent = 'Bitte fülle Vorder- und Rückseite aus.';
+  // Jede Seite braucht Text oder ein Bild
+  if ((!front && !editorImages.front) || (!back && !editorImages.back)) {
+    $('card-error').textContent = 'Jede Seite braucht Text oder ein Bild.';
     return;
   }
 
+  // Passt das noch in den Speicher? (alte Bilder dieser Karte zählen nicht doppelt)
+  const old = editingCardId ? data.cards.find(c => c.id === editingCardId) : null;
+  const oldSize = old ? (old.frontImage || '').length + (old.backImage || '').length : 0;
+  const newSize = (editorImages.front || '').length + (editorImages.back || '').length;
+  if (storageUsed() - oldSize + newSize > STORAGE_LIMIT) {
+    $('card-error').textContent = 'Der Speicher ist fast voll – das Bild passt nicht mehr hinein. ' +
+      'Lösch alte Bilder oder Karten, um Platz zu schaffen.';
+    return;
+  }
+
+  let card;
   if (editingCardId) {
     // Bestehende Karte ändern – Lernfortschritt bleibt erhalten
-    const card = data.cards.find(c => c.id === editingCardId);
+    card = old;
     card.front = front;
     card.back = back;
   } else {
-    data.cards.push(createCard(currentDeckId, front, back));
+    card = createCard(currentDeckId, front, back);
+    data.cards.push(card);
   }
+  setCardImages(card, editorImages.front, editorImages.back);
   saveData();
   $('card-dialog').close();
   renderDeck();
@@ -1644,7 +1959,7 @@ $('card-form').addEventListener('submit', event => {
 
 function deleteCard(cardId) {
   const card = data.cards.find(c => c.id === cardId);
-  if (!confirm('Karte „' + card.front + '“ löschen?')) return;
+  if (!confirm('Karte „' + (card.front || card.back || 'Bild-Karte') + '“ löschen?')) return;
   data.cards = data.cards.filter(c => c.id !== cardId);
   saveData();
   renderDeck();
@@ -1765,19 +2080,21 @@ function renderStudyCard() {
   const multi = currentSteps.length > 1; // Rechenweg mit mehreren Schritten?
   const back = $('study-back');
 
-  renderMath($('study-front'), card.front);
+  renderSide($('study-front'), card.front, card.frontImage);
 
   back.textContent = '';
   back.classList.toggle('steps', multi);
-  const visible = answerShown ? currentSteps.length : stepsShown;
+  // Wie viel von der Rückseite ist sichtbar? (Rechenweg: Anzahl Schritte, sonst 0 oder 1)
+  const visible = multi ? (answerShown ? currentSteps.length : stepsShown) : (answerShown ? 1 : 0);
   if (multi) {
+    renderSide(back, '', card.backImage); // Bild (falls vorhanden) über den Schritten
     for (const step of currentSteps.slice(0, visible)) {
       const line = el('div', 'step');
       renderMath(line, step);
       back.appendChild(line);
     }
   } else if (answerShown) {
-    renderMath(back, card.back);
+    renderSide(back, card.back, card.backImage);
   }
   back.classList.toggle('hidden', visible === 0);
   $('study-divider').classList.toggle('hidden', visible === 0);
@@ -2001,7 +2318,10 @@ function parseImportText(text) {
     if (typeof item !== 'object' || item === null || Array.isArray(item)) {
       throw new Error('Karte ' + (i + 1) + ' hat das falsche Format. Erwartet: {"front": "…", "back": "…"}.');
     }
-    return { front: toText(item.front), back: toText(item.back), include: true };
+    return {
+      front: toText(item.front), back: toText(item.back), include: true,
+      frontImage: validImage(item.frontImage), backImage: validImage(item.backImage)
+    };
   });
   return { subject: toText(parsed.subject), deck: toText(parsed.deck), rows: rows };
 }
@@ -2131,7 +2451,7 @@ function computeFlags() {
     const key = normalize(row.front);
     const flag = { dup: false, bad: false, note: '' };
 
-    if (!row.front.trim() || !row.back.trim()) {
+    if ((!row.front.trim() && !row.frontImage) || (!row.back.trim() && !row.backImage)) {
       flag.bad = true;
       flag.note = 'Vorder- oder Rückseite ist leer.';
     } else if (row.front.includes('???') || row.back.includes('???')) {
@@ -2173,6 +2493,12 @@ function renderImportList() {
     label.appendChild(checkbox);
     label.appendChild(el('span', '', 'übernehmen'));
     head.appendChild(label);
+    if (row.frontImage || row.backImage) {
+      const thumb = el('img'); // Bild aus einem geteilten Deck
+      thumb.src = row.frontImage || row.backImage;
+      thumb.alt = '';
+      head.appendChild(thumb);
+    }
 
     const deleteButton = el('button', 'icon-btn', '🗑️');
     deleteButton.setAttribute('aria-label', 'Eintrag löschen');
@@ -2296,6 +2622,14 @@ function saveImport() {
     return;
   }
 
+  // Passen eventuelle Bilder noch in den Speicher?
+  const extra = importRows.filter(row => row.include)
+    .reduce((sum, row) => sum + (row.frontImage || '').length + (row.backImage || '').length, 0);
+  if (extra && storageUsed() + extra > STORAGE_LIMIT) {
+    $('import-save-error').textContent = 'Die Bilder dieses Decks passen nicht mehr in den Speicher.';
+    return;
+  }
+
   // Fach und Deck suchen oder neu anlegen
   let subject = targetSubject();
   if (!subject) {
@@ -2310,7 +2644,9 @@ function saveImport() {
 
   const chosen = importRows.filter(row => row.include);
   for (const row of chosen) {
-    data.cards.push(createCard(deck.id, row.front.trim(), row.back.trim()));
+    const card = createCard(deck.id, row.front.trim(), row.back.trim());
+    setCardImages(card, row.frontImage, row.backImage);
+    data.cards.push(card);
   }
   saveData();
   importRows = [];
@@ -2343,6 +2679,7 @@ function openSettings() {
   $('backup-error').textContent = '';
   $('sync-error').textContent = '';
   renderBackupInfo();
+  renderStorageInfo();
   renderSyncStatus();
   showScreen('settings');
 }
@@ -2363,6 +2700,13 @@ function saveSettings() {
 // Wann zuletzt ein Backup heruntergeladen wurde, merken wir uns getrennt von den
 // eigentlichen Daten – sonst würde jedes Backup die Daten selbst "verändern".
 const BACKUP_KEY = STORAGE_KEY + '_letztesBackup';
+
+function renderStorageInfo() {
+  const used = storageUsed();
+  const images = data.cards.reduce((n, c) => n + (c.frontImage ? 1 : 0) + (c.backImage ? 1 : 0), 0);
+  $('storage-info').textContent = 'Speicher: ' + (used / 1000000).toFixed(1).replace('.', ',') +
+    ' MB von ca. 5 MB belegt · ' + (images === 1 ? '1 Bild' : images + ' Bilder');
+}
 
 function renderBackupInfo() {
   const last = localStorage.getItem(BACKUP_KEY);
@@ -2433,7 +2777,7 @@ function restoreBackup(text) {
   if (!ok) return;
 
   // Sicherheitskopie des bisherigen Stands, falls doch das falsche Backup gewählt wurde
-  localStorage.setItem(STORAGE_KEY + '_vorWiederherstellung', JSON.stringify(data));
+  safeCopy(STORAGE_KEY + '_vorWiederherstellung');
 
   data = backup;
   saveData();
@@ -2465,6 +2809,7 @@ $('backup-file').addEventListener('change', () => {
 
 const SYNC_KEY = STORAGE_KEY + '_sync';
 const GIST_FILE = 'vokabelApp-daten.json';
+const IMAGES_FILE = 'vokabelApp-bilder.json'; // Bilder liegen in einem eigenen Gist
 
 let sync = loadSync();    // { token, gistId, lastSync }
 let syncBusy = false;     // läuft gerade ein Abgleich?
@@ -2529,26 +2874,93 @@ async function github(token, path, method, body) {
 }
 
 // Unter allen Gists des Kontos den mit unserer Datei suchen
-async function findGist(token) {
+async function findGist(token, fileName) {
   const gists = await github(token, '/gists?per_page=100');
-  const found = gists.find(gist => gist.files && gist.files[GIST_FILE]);
+  const found = gists.find(gist => gist.files && gist.files[fileName || GIST_FILE]);
   return found ? found.id : null;
 }
 
-// Online-Stand lesen
+// Alle Bilder einsammeln: { kartenId: { frontImage, backImage } }
+function collectImages(d) {
+  const images = {};
+  for (const card of d.cards) {
+    if (card.frontImage || card.backImage) {
+      images[card.id] = { frontImage: card.frontImage || null, backImage: card.backImage || null };
+    }
+  }
+  return images;
+}
+
+// Kurzer "Fingerabdruck" eines Textes – ändert sich, sobald sich irgendein Bild ändert
+function hashString(text) {
+  let hash = 5381;
+  for (let i = 0; i < text.length; i++) hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0;
+  return text.length + ':' + (hash >>> 0);
+}
+
+function localImagesSig() {
+  return hashString(JSON.stringify(collectImages(data)));
+}
+
+// Datei-Inhalt eines Gists lesen (große Dateien extra herunterladen)
+async function readGistFile(file) {
+  if (!file.truncated) return file.content;
+  try {
+    return await (await fetch(file.raw_url)).text();
+  } catch (e) {
+    throw syncError('Keine Verbindung zu GitHub – wird nachgeholt.', 'offline');
+  }
+}
+
+// Eine Datei in einen Gist schreiben (Gist anlegen, falls es ihn nicht gibt). Gibt die Gist-ID zurück.
+async function writeFileGist(token, gistId, fileName, content, description) {
+  const files = { [fileName]: { content: content } };
+  if (gistId) {
+    try {
+      await github(token, '/gists/' + gistId, 'PATCH', { files: files });
+      return gistId;
+    } catch (e) {
+      if (e.kind !== 'notfound') throw e; // Gist gelöscht → neu anlegen
+    }
+  }
+  const created = await github(token, '/gists', 'POST', { description: description, public: false, files: files });
+  return created.id;
+}
+
+// Bilder zum Online-Stand holen – aber nur, wenn sie sich von den lokalen unterscheiden
+async function attachRemoteImages(token, remote) {
+  let images;
+  if (!remote.imagesSig || remote.imagesSig === localImagesSig()) {
+    images = collectImages(data); // gleiche Bilder → die vorhandenen nehmen, nichts herunterladen
+  } else {
+    if (!sync.imagesGistId) sync.imagesGistId = await findGist(token, IMAGES_FILE);
+    images = {};
+    if (sync.imagesGistId) {
+      const gist = await github(token, '/gists/' + sync.imagesGistId);
+      const file = gist.files[IMAGES_FILE];
+      if (file) {
+        try {
+          images = JSON.parse(await readGistFile(file));
+        } catch (e) {
+          if (e.kind) throw e;
+          throw syncError('Die Online-Bilder sind beschädigt.', 'data');
+        }
+      }
+    }
+  }
+  for (const card of remote.cards) {
+    const entry = images[card.id];
+    setCardImages(card, entry && entry.frontImage, entry && entry.backImage);
+  }
+  delete remote.imagesSig;
+}
+
+// Online-Stand lesen (ohne Bilder – die holt attachRemoteImages nur bei Bedarf)
 async function readGist(token, gistId) {
   const gist = await github(token, '/gists/' + gistId);
   const file = gist.files[GIST_FILE];
   if (!file) return null;
-  let content = file.content;
-  if (file.truncated) {
-    // Große Dateien liefert GitHub nicht direkt mit – dann extra herunterladen
-    try {
-      content = await (await fetch(file.raw_url)).text();
-    } catch (e) {
-      throw syncError('Keine Verbindung zu GitHub – wird nachgeholt.', 'offline');
-    }
-  }
+  const content = await readGistFile(file);
   try {
     return JSON.parse(content);
   } catch (e) {
@@ -2556,19 +2968,23 @@ async function readGist(token, gistId) {
   }
 }
 
-// Lokalen Stand hochladen (Gist anlegen, falls es noch keinen gibt). Gibt die Gist-ID zurück.
+// Lokalen Stand hochladen. Die Karten (klein) gehen jedes Mal hoch,
+// die Bilder (groß) nur, wenn sich seit dem letzten Mal ein Bild geändert hat.
 async function writeGist(token, gistId) {
-  const files = { [GIST_FILE]: { content: JSON.stringify(data) } };
-  if (gistId) {
-    await github(token, '/gists/' + gistId, 'PATCH', { files: files });
-    return gistId;
+  const imagesText = JSON.stringify(collectImages(data));
+  const imagesSig = hashString(imagesText);
+  const hasImages = imagesText !== '{}';
+  if (imagesSig !== sync.imagesSig && (hasImages || sync.imagesGistId)) {
+    sync.imagesGistId = await writeFileGist(token, sync.imagesGistId, IMAGES_FILE, imagesText,
+      'Vokabel-App – Bilder (automatisch synchronisiert)');
   }
-  const created = await github(token, '/gists', 'POST', {
-    description: 'Vokabel-App – Daten (automatisch synchronisiert)',
-    public: false, // geheimer Gist
-    files: files
-  });
-  return created.id;
+  sync.imagesSig = imagesSig;
+
+  // Karten ohne Bilder, dafür mit dem Fingerabdruck der Bilder
+  const core = JSON.parse(JSON.stringify(data, dropImages));
+  core.imagesSig = imagesSig;
+  return writeFileGist(token, gistId, GIST_FILE, JSON.stringify(core),
+    'Vokabel-App – Daten (automatisch synchronisiert)');
 }
 
 // Online-Stand übernehmen
@@ -2581,9 +2997,10 @@ function applyRemote(remote) {
   if (!remote.today) remote.today = { date: todayString(), newStudied: {} };
 
   // Sicherheitskopie des bisherigen Stands auf diesem Gerät
-  localStorage.setItem(STORAGE_KEY + '_vorSync', JSON.stringify(data));
+  safeCopy(STORAGE_KEY + '_vorSync');
   data = remote;
   writeLocal(); // ohne neuen Zeitstempel – sonst sähe der Stand gleich wieder "neuer" aus
+  sync.imagesSig = localImagesSig(); // diese Bilder sind jetzt auf beiden Seiten gleich
 
   const screen = currentScreen();
   if (screen === 'home' || screen === 'subject' || screen === 'deck') refresh();
@@ -2620,6 +3037,7 @@ async function syncNow() {
     if (remote && remoteTime > localTime) {
       // Während des Lernens nichts austauschen – sonst passt die Warteschlange nicht mehr
       if (currentScreen() !== 'study') {
+        await attachRemoteImages(sync.token, remote);
         applyRemote(remote);
         showToast('Neuester Stand geladen');
       }
@@ -2697,8 +3115,12 @@ async function connectSync() {
   // Wird aufgerufen, sobald feststeht, welcher Stand gelten soll
   async function finish(gistId, remote, useRemote) {
     sync = { token: token, gistId: gistId };
-    if (useRemote) applyRemote(remote);
-    else sync.gistId = await writeGist(token, gistId);
+    if (useRemote) {
+      await attachRemoteImages(token, remote);
+      applyRemote(remote);
+    } else {
+      sync.gistId = await writeGist(token, gistId);
+    }
     sync.lastSync = new Date().toISOString();
     saveSync();
     $('sync-token').value = '';
@@ -2808,6 +3230,9 @@ $('btn-import-cancel').addEventListener('click', () => {
 });
 
 $('btn-save-settings').addEventListener('click', saveSettings);
+$('btn-photos-save').addEventListener('click', savePhotos);
+$('btn-photos-cancel').addEventListener('click', () => openDeck(currentDeckId));
+$('image-dialog').addEventListener('click', () => $('image-dialog').close());
 $('btn-export').addEventListener('click', exportBackup);
 $('btn-sync-connect').addEventListener('click', connectSync);
 $('btn-sync-now').addEventListener('click', syncNow);
